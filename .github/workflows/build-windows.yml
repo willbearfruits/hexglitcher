@@ -5,7 +5,11 @@ on:
     inputs:
       release_tag:
         description: "Release tag to attach the .exe to"
-        default: v3.0.0
+        default: v3.1.0
+      upload_to_release:
+        description: "Attach the built .exe to the release (false = build and upload the workflow artifact only)"
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 
@@ -21,17 +25,32 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install MSYS2 UCRT64 build tools
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-make
+            make git curl tar xz p7zip
+
+      - name: Build FFmpeg/FFprobe package
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File packaging\builders\windows\build.ps1 -Msys2Root "${{ steps.msys2.outputs.msys2-location }}"
+
       - name: Install app + PyInstaller
         run: |
           python -m pip install --upgrade pip
           pip install .
           pip install pyinstaller
 
-      - name: Build standalone .exe
-        run: >
-          pyinstaller --noconfirm --onefile --windowed --name HexGlitcher
-          --collect-all PySide6 --collect-all cv2
-          packaging/pyinstaller/entry.py
+      - name: Build standalone .exe (bundled FFmpeg/FFprobe)
+        run: pyinstaller --noconfirm packaging/pyinstaller/hexglitcher.spec
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -40,7 +59,7 @@ jobs:
           path: dist/HexGlitcher.exe
 
       - name: Attach to release
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        if: (github.event_name == 'workflow_dispatch' && github.event.inputs.upload_to_release == 'true') || startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload ${{ github.event.inputs.release_tag || github.ref_name }} dist/HexGlitcher.exe --clobber

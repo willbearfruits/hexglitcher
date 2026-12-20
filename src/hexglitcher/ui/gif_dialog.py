@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..engine.document import Document
+from .large_integer import LargeIntegerField
 
 _SIZES = [("256 px (small)", 256), ("360 px", 360), ("480 px", 480),
           ("640 px", 640), ("Native (large)", None)]
@@ -56,7 +57,7 @@ class GifExportDialog(QDialog):
         self._form.addRow("From", self._start)
         self._form.addRow("To", self._end)
 
-        self._frames = QSpinBox(); self._frames.setRange(2, 240); self._frames.setValue(24)
+        self._frames = LargeIntegerField(24, 2)
         self._form.addRow("Frames", self._frames)
         self._fps = QSpinBox(); self._fps.setRange(1, 50); self._fps.setValue(12)
         self._form.addRow("FPS", self._fps)

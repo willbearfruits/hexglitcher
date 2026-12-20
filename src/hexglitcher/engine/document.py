@@ -12,6 +12,7 @@ from typing import Optional
 
 from .layer import Layer, SourceImage
 from .video import SourceVideo
+from .animation_rules import AnimationRule
 
 
 @dataclass
@@ -22,6 +23,7 @@ class Document:
     frame: int = 0                                       # current frame (video docs)
     name: str = "Untitled"
     uid: str = field(default_factory=lambda: uuid.uuid4().hex)
+    evolution_rules: list[AnimationRule] = field(default_factory=list)
 
     # construction -----------------------------------------------------------
     @classmethod
@@ -101,7 +103,8 @@ class Document:
         """
         import copy
         new = Document(sources=self.sources, seed=self.seed, frame=self.frame,
-                       name=self.name, uid=self.uid)
+                       name=self.name, uid=self.uid,
+                       evolution_rules=list(self.evolution_rules))
         new.layers = copy.deepcopy(self.layers)
         return new
 
@@ -119,7 +122,9 @@ class Document:
             src = SourceImage(data=data, ext=entry.get("ext", ""), name=entry.get("name", "image"))
             src.uid = sid
             sources[sid] = src
-        doc = cls(sources=sources, seed=int(d.get("seed", 0)), name=d.get("name", "Untitled"))
+        doc = cls(sources=sources, seed=int(d.get("seed", 0)), name=d.get("name", "Untitled"),
+                  evolution_rules=[AnimationRule.from_dict(rule)
+                                   for rule in d.get("evolution_rules", [])])
         doc.layers = [Layer.from_dict(l) for l in d.get("layers", [])]
         return doc
 
@@ -136,10 +141,13 @@ class Document:
             if embed_sources:
                 entry["data_b64"] = base64.b64encode(s.data).decode("ascii")
             srcs[sid] = entry
-        return {
+        data = {
             "version": 3,
             "name": self.name,
             "seed": self.seed,
             "sources": srcs,
             "layers": [l.to_dict() for l in self.layers],
         }
+        if self.evolution_rules:
+            data["evolution_rules"] = [rule.to_dict() for rule in self.evolution_rules]
+        return data

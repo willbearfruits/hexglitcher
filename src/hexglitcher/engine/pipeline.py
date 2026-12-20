@@ -101,19 +101,24 @@ class RenderEngine:
 
     # rng --------------------------------------------------------------------
     @staticmethod
-    def _rng_for(op: Operation, doc_seed: int) -> np.random.Generator:
+    def _rng_seed_for(op: Operation, doc_seed: int) -> int:
         if "seed" in op.params and op.params["seed"] is not None:
             seed = int(op.params["seed"])
         else:
             seed = (doc_seed * 1000003) ^ (int(op.uid[:8], 16))
-        return np.random.default_rng(seed & 0xFFFFFFFF)
+        return seed & 0xFFFFFFFF
+
+    @classmethod
+    def _rng_for(cls, op: Operation, doc_seed: int) -> np.random.Generator:
+        return np.random.default_rng(cls._rng_seed_for(op, doc_seed))
 
     # stages -----------------------------------------------------------------
     def _byte_stage(self, src: SourceImage, layer: Layer, doc_seed: int) -> tuple[bytes, str]:
         data = src.data
         running = "src:" + src.content_hash
         for op in layer.byte_ops():
-            running = fold(running, *op.identity())
+            rng_seed = self._rng_seed_for(op, doc_seed)
+            running = fold(running, *op.identity(), "rng", rng_seed)
             key = "b:" + running
             cached = self._get(key)
             if cached is not None:
@@ -125,7 +130,7 @@ class RenderEngine:
                 start, end = resolve_region(op, src.fmt, data)
             region = bytearray(data[start:end])
             ctx = ByteContext(
-                rng=self._rng_for(op, doc_seed), fmt=src.fmt,
+                rng=np.random.default_rng(rng_seed), fmt=src.fmt,
                 region=(start, end), total_size=len(data),
                 load_external=self._load_external,
             )
@@ -159,13 +164,14 @@ class RenderEngine:
             img = _downscale(img, max_dim)
         running = byte_hash + (f":proxy{max_dim}" if proxy else ":full")
         for op in layer.pixel_ops():
-            running = fold(running, *op.identity())
+            rng_seed = self._rng_seed_for(op, doc_seed)
+            running = fold(running, *op.identity(), "rng", rng_seed)
             key = "p:" + running
             cached = self._get(key)
             if cached is not None:
                 img = cached  # type: ignore[assignment]
                 continue
-            ctx = PixelContext(rng=self._rng_for(op, doc_seed), proxy=proxy)
+            ctx = PixelContext(rng=np.random.default_rng(rng_seed), proxy=proxy)
             try:
                 out = op.optype.apply(img, op.params, ctx)
                 if out is not None:

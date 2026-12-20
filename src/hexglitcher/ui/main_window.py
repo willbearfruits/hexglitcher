@@ -5,10 +5,9 @@ import copy
 import os
 from typing import Optional
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QAction, QImage, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication,
     QDockWidget,
     QFileDialog,
     QInputDialog,
@@ -17,9 +16,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QProgressDialog,
-    QSlider,
     QSplitter,
-    QToolBar,
     QToolButton,
     QWidget,
     QVBoxLayout,
@@ -29,6 +26,11 @@ from ..engine.document import Document
 from ..engine.layer import SourceImage
 from ..ops import register_builtin_ops
 from ..render.worker import RenderWorker, ndarray_to_qimage
+from ..render.animation_preview_worker import AnimationPreviewWorker
+from ..render.animation_sequence_worker import AnimationSequenceWorker
+from ..render.animation_export_worker import AnimationExportWorker
+from .animation_preview import AnimationPreviewPanel
+from .animation_export_dialog import AnimationExportDialog
 from .canvas import CanvasView
 from .layers_panel import LayersPanel
 from .params_panel import ParamsPanel
@@ -52,13 +54,15 @@ class MainWindow(QMainWindow):
         self._last_shown = 0
         self._undo: list = []
         self._redo: list = []
+        self._export_thread: Optional[QThread] = None
+        self._export_worker: Optional[AnimationExportWorker] = None
+        self._export_progress: Optional[QProgressDialog] = None
 
         self._setup_worker()
         self._build_central()
         self._build_docks()
         self._build_actions()
         self._build_status()
-        self._build_transport()
         self._setup_timers()
         self._update_actions_enabled()
 
@@ -71,10 +75,33 @@ class MainWindow(QMainWindow):
         self._worker.renderFailed.connect(self._on_failed)
         self._thread.start()
 
+        self._animation_thread = QThread(self)
+        self._animation_worker = AnimationPreviewWorker()
+        self._animation_worker.moveToThread(self._animation_thread)
+        self._animation_thread.finished.connect(self._animation_worker.deleteLater)
+        self._animation_thread.start()
+
+        self._animation_render_thread = QThread(self)
+        self._animation_render_worker = AnimationSequenceWorker()
+        self._animation_render_worker.moveToThread(self._animation_render_thread)
+        self._animation_render_thread.finished.connect(self._animation_render_worker.deleteLater)
+        self._animation_render_thread.start()
+
     # ── layout ─────────────────────────────────────────────────────────────
     def _build_central(self) -> None:
+        host = QWidget(self)
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.canvas = CanvasView()
-        self.setCentralWidget(self.canvas)
+        self.animation_panel = AnimationPreviewPanel(
+            self._animation_worker, self._animation_render_worker, host)
+        self.animation_panel.frameReady.connect(self._on_animation_frame)
+        self.animation_panel.evolutionRulesChanged.connect(self._on_evolution_rules_changed)
+        layout.addWidget(self.canvas, 1)
+        layout.addWidget(self.animation_panel)
+        self.animation_panel.hide()
+        self.setCentralWidget(host)
 
     def _build_docks(self) -> None:
         self.layers = LayersPanel()
@@ -126,9 +153,14 @@ class MainWindow(QMainWindow):
 
         self._a_open = act("Open", self.open_image, "Ctrl+O", "Open an image")
         self._a_export = act("Export", self.export_image, "Ctrl+E", "Export the result image")
-        self._a_gif = act("Export GIF", self.export_gif, None, "Export a seed-sweep animation")
+        self._a_gif = act("Export Animation…", self.export_animation_action, None,
+                          "Export GIF, PNG Sequence, or MP4")
+        self._a_animation = QAction("Animation Preview", self)
+        self._a_animation.setCheckable(True)
+        self._a_animation.setToolTip("Show generated animation frames in the main canvas")
+        self._a_animation.toggled.connect(self._set_animation_preview)
+        tb.addAction(self._a_animation)
         self._a_save = act("Save .glitch", self.save_project, "Ctrl+S", "Save project (re-editable)")
-        self._a_expvid = act("Export Video", self.export_video_action, None, "Render the glitched video (MP4)")
         tb.addSeparator()
         self._a_undo = act("↶ Undo", self.undo, "Ctrl+Z")
         self._a_redo = act("↷ Redo", self.redo, "Ctrl+Y")
@@ -156,62 +188,6 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self._sb_info, 1)
         self.statusBar().addPermanentWidget(self._sb_render)
         self.statusBar().addPermanentWidget(self._sb_zoom)
-
-    # ── video transport ──────────────────────────────────────────────────────
-    def _build_transport(self) -> None:
-        self._video_fps_val = 24.0
-        self._transport = QToolBar("Transport", self)
-        self._transport.setMovable(False)
-        self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, self._transport)
-        self._play_btn = QToolButton()
-        self._play_btn.setText("▶")
-        self._play_btn.setCheckable(True)
-        self._play_btn.toggled.connect(self._toggle_play)
-        self._transport.addWidget(self._play_btn)
-        self._frame_slider = QSlider(Qt.Orientation.Horizontal)
-        self._frame_slider.setMinimumWidth(320)
-        self._frame_slider.valueChanged.connect(self._on_frame_changed)
-        self._transport.addWidget(self._frame_slider)
-        self._frame_lbl = QLabel("0 / 0")
-        self._transport.addWidget(self._frame_lbl)
-        self._play_timer = QTimer(self)
-        self._play_timer.timeout.connect(self._advance_frame)
-        self._transport.setVisible(False)
-
-    def _setup_transport_for(self, doc: Document) -> None:
-        if self._play_btn.isChecked():
-            self._play_btn.setChecked(False)
-        is_vid = doc.is_video()
-        self._transport.setVisible(is_vid)
-        if is_vid:
-            n = doc.frame_count()
-            doc.frame = 0
-            self._frame_slider.blockSignals(True)
-            self._frame_slider.setRange(0, max(0, n - 1))
-            self._frame_slider.setValue(0)
-            self._frame_slider.blockSignals(False)
-            self._frame_lbl.setText(f"0 / {max(0, n - 1)}")
-
-    def _on_frame_changed(self, i: int) -> None:
-        if self.doc is None:
-            return
-        self.doc.frame = int(i)
-        self._frame_lbl.setText(f"{i} / {max(0, self.doc.frame_count() - 1)}")
-        self._render(proxy=True)
-
-    def _toggle_play(self, on: bool) -> None:
-        if on and self.doc is not None and self.doc.is_video():
-            self._play_btn.setText("⏸")
-            self._play_timer.start(int(1000 / max(1.0, self._video_fps_val)))
-        else:
-            self._play_btn.setText("▶")
-            self._play_timer.stop()
-
-    def _advance_frame(self) -> None:
-        if self.doc is None:
-            return
-        n = self.doc.frame_count()
-        self._frame_slider.setValue((self.doc.frame + 1) % max(1, n))
 
     def _setup_timers(self) -> None:
         self._proxy_timer = QTimer(self)
@@ -243,7 +219,6 @@ class MainWindow(QMainWindow):
             if vid.read_rgb(0) is None:
                 QMessageBox.warning(self, "Unsupported", "Could not read that video.")
                 return
-            self._video_fps_val = vid.fps
             self._install_document(Document.from_video(vid))
             return
         try:
@@ -260,6 +235,7 @@ class MainWindow(QMainWindow):
         """Make `doc` the active document and refresh all panels + preview."""
         self._worker.clear_cache()
         self.doc = doc
+        self.animation_panel.set_document(doc)
         base = doc.base_source
         clean = base.clean_decoded() if base else None
         self.canvas.set_original(ndarray_to_qimage(clean) if clean is not None else None)
@@ -270,7 +246,8 @@ class MainWindow(QMainWindow):
         self.params.set_operation(None)
         self._undo = [copy.deepcopy(doc.layers)]
         self._redo = []
-        self._setup_transport_for(doc)
+        if doc.is_video():
+            doc.frame = 0
         w, h = doc.canvas_size()
         kind = f"video · {doc.frame_count()}f" if doc.is_video() else f"{len(doc.layers)} layer(s)"
         self._sb_info.setText(f"{doc.name}  ·  {w}×{h}  ·  {kind}")
@@ -317,75 +294,87 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Save failed", str(e))
 
-    def export_gif(self) -> None:
+    def export_animation_action(self) -> None:
         if self.doc is None:
             return
-        from .gif_dialog import GifExportDialog
-        dlg = GifExportDialog(self.doc, self)
+        dlg = AnimationExportDialog(self.doc, self)
         if not dlg.exec():
             return
         opts = dlg.options()
-        path, _ = QFileDialog.getSaveFileName(self, "Export GIF", "glitch.gif", "GIF (*.gif)")
-        if not path:
+        fmt = dlg.format()
+        if fmt == "gif":
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Export GIF", "glitch.gif", "GIF (*.gif)")
+            if not path:
+                return
+            opts.pop("folder", None)
+        elif fmt == "png":
+            parent = QFileDialog.getExistingDirectory(
+                self, "Choose parent folder for PNG sequence")
+            if not parent:
+                return
+            path = os.path.join(parent, dlg.sequence_folder())
+            opts.pop("folder", None)
+            if os.path.isdir(path) and os.listdir(path):
+                QMessageBox.warning(self, "Sequence folder exists",
+                                    "Choose a new or empty sequence folder.")
+                return
+        else:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Export MP4", "glitched_animation.mp4", "MP4 (*.mp4)")
+            if not path:
+                return
+        self._start_export(fmt, path, opts, f"Exporting {fmt.upper()}")
+
+    def _start_export(self, kind: str, path: str, options: dict, label: str) -> None:
+        if self.doc is None or self._export_thread is not None:
             return
-        from ..io.export import export_animation
-        prog = QProgressDialog("Rendering GIF…", "Cancel", 0, int(opts["frames"]), self)
-        prog.setWindowModality(Qt.WindowModality.WindowModal)
-        prog.setMinimumDuration(0)
-        prog.setValue(0)
-        state = {"cancel": False}
+        thread = QThread(self)
+        worker = AnimationExportWorker(self.doc.snapshot(), kind, path, options)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_export_progress)
+        worker.succeeded.connect(self._on_export_succeeded)
+        worker.failed.connect(self._on_export_failed)
+        worker.cancelled.connect(self._on_export_cancelled)
+        worker.done.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._finish_export)
+        self._export_thread = thread
+        self._export_worker = worker
+        self._export_progress = QProgressDialog(label, "Cancel", 0, 1000, self)
+        self._export_progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self._export_progress.setMinimumDuration(0)
+        self._export_progress.setAutoClose(False)
+        self._export_progress.setAutoReset(False)
+        self._export_progress.setValue(0)
+        self._export_progress.canceled.connect(worker.cancel_event.set)
+        thread.start()
+        self._export_progress.show()
 
-        def cb(i, n):
-            prog.setValue(i)
-            QApplication.processEvents()
-            if prog.wasCanceled():
-                state["cancel"] = True
-                raise RuntimeError("cancelled")
-
-        try:
-            n = export_animation(self.doc, path, progress=cb, **opts)
-            self._sb_render.setText(f"exported {n}-frame GIF")
-        except Exception as e:
-            if not state["cancel"]:
-                QMessageBox.critical(self, "Export failed", str(e))
-        finally:
-            prog.close()
-
-    def export_video_action(self) -> None:
-        if self.doc is None or not self.doc.is_video():
+    def _on_export_progress(self, done: int, total: int, phase: str) -> None:
+        if self._export_progress is None:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export Video", "glitched.mp4", "MP4 (*.mp4)")
-        if not path:
-            return
-        from ..engine.video import SourceVideo
-        from ..io.export import export_video
-        if self._play_btn.isChecked():
-            self._play_btn.setChecked(False)
-        n = self.doc.frame_count()
-        dlg = QProgressDialog("Rendering glitched video…", "Cancel", 0, n, self)
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        state = {"cancel": False}
+        total = max(1, int(total))
+        self._export_progress.setLabelText(f"{phase}: {done:,} / {total:,}")
+        self._export_progress.setValue(min(1000, int(done * 1000 // total)))
 
-        def prog(i, total):
-            dlg.setValue(i)
-            QApplication.processEvents()
-            if dlg.wasCanceled():
-                state["cancel"] = True
-                raise RuntimeError("cancelled")
+    def _on_export_succeeded(self, path: str, count: int) -> None:
+        self._sb_render.setText(f"exported {count:,} frames · {os.path.basename(path)}")
 
-        audio = next((s.path for s in self.doc.sources.values()
-                      if isinstance(s, SourceVideo)), None)
-        try:
-            cnt = export_video(self.doc, path, fps=self._video_fps_val,
-                               audio_from=audio, progress=prog)
-            self._sb_render.setText(f"exported {cnt}-frame video")
-        except Exception as e:
-            if not state["cancel"]:
-                QMessageBox.critical(self, "Export failed", str(e))
-        finally:
-            dlg.close()
+    def _on_export_failed(self, message: str) -> None:
+        QMessageBox.critical(self, "Export failed", message)
+
+    def _on_export_cancelled(self) -> None:
+        self._sb_render.setText("Animation export cancelled")
+
+    def _finish_export(self) -> None:
+        if self._export_progress is not None:
+            self._export_progress.close()
+        self._export_thread = None
+        self._export_worker = None
+        self._export_progress = None
 
     # ── render controller ────────────────────────────────────────────────────
     def _schedule(self) -> None:
@@ -405,6 +394,9 @@ class MainWindow(QMainWindow):
     def _render(self, proxy: bool) -> None:
         if self.doc is None:
             return
+        self.animation_panel.set_document(self.doc)
+        if self._a_animation.isChecked():
+            return
         if proxy:
             self._full_timer.start()  # ensure a full pass still follows
         dim = self._proxy_dim() if proxy else None
@@ -415,9 +407,38 @@ class MainWindow(QMainWindow):
         if rid < self._last_shown:
             return
         self._last_shown = rid
+        if self._a_animation.isChecked():
+            return
         self.canvas.set_image(qimg, self.doc.canvas_size() if self.doc else None)
         self._sb_render.setText("" if ok else "⚠ decode fell back to original")
         self._sb_zoom.setText(f"{self.canvas.zoom_percent()}%")
+
+    def _on_animation_frame(self, qimg: QImage, decoded_ok: bool) -> None:
+        if not self._a_animation.isChecked() or self.doc is None:
+            return
+        self.canvas.set_image(qimg, self.doc.canvas_size())
+        self._sb_render.setText("Animation preview" if decoded_ok
+                                else "⚠ animation frame used decode fallback")
+        self._sb_zoom.setText(f"{self.canvas.zoom_percent()}%")
+
+    def _on_evolution_rules_changed(self, rules) -> None:
+        if self.doc is None:
+            return
+        self.doc.evolution_rules = list(rules)
+        self.animation_panel.set_document(self.doc)
+
+    def _set_animation_preview(self, active: bool) -> None:
+        if active and self.doc is None:
+            self._a_animation.blockSignals(True)
+            self._a_animation.setChecked(False)
+            self._a_animation.blockSignals(False)
+            return
+        self.animation_panel.setVisible(active)
+        self.animation_panel.set_active(active)
+        if active:
+            self.animation_panel.set_document(self.doc)
+        else:
+            self._render(proxy=False)
 
     def _on_failed(self, rid: int) -> None:
         self._sb_render.setText("⚠ render failed")
@@ -497,9 +518,9 @@ class MainWindow(QMainWindow):
 
     def _update_actions_enabled(self) -> None:
         has = self.doc is not None
-        for a in (self._a_export, self._a_surprise, self._a_save, self._a_gif, self._looks_btn):
+        for a in (self._a_export, self._a_surprise, self._a_save, self._a_gif,
+                  self._a_animation, self._looks_btn):
             a.setEnabled(has)
-        self._a_expvid.setEnabled(has and self.doc.is_video())
         self._a_undo.setEnabled(has and len(self._undo) >= 2)
         self._a_redo.setEnabled(has and bool(self._redo))
 
@@ -530,6 +551,16 @@ class MainWindow(QMainWindow):
 
     # ── shutdown ───────────────────────────────────────────────────────────────
     def closeEvent(self, e) -> None:  # noqa: N802
+        if self._export_worker is not None:
+            self._export_worker.cancel_event.set()
+        if self._export_thread is not None:
+            self._export_thread.wait()
+        self.animation_panel.shutdown()
+        self._animation_render_thread.quit()
+        self._animation_render_thread.wait()
+        self._animation_thread.quit()
+        self._animation_thread.wait()
+        self.animation_panel.cleanup_cache()
         self._thread.quit()
         self._thread.wait(2000)
         super().closeEvent(e)

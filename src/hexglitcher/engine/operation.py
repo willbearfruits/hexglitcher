@@ -45,6 +45,23 @@ class ParamSpec:
     step: Optional[float] = None
     choices: Optional[tuple] = None
     help: str = ""
+    animatable: bool = False
+    interpolation: str = "linear"
+    constraint: Optional[str] = None
+    animation_span: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.animatable:
+            if self.kind not in ("int", "float") or self.min is None or self.max is None:
+                raise ValueError(f"animatable parameter {self.key!r} must be bounded numeric")
+            expected = "nearest" if self.kind == "int" else "linear"
+            if self.interpolation != expected:
+                raise ValueError(f"{self.kind} parameter {self.key!r} requires {expected} interpolation")
+        if self.animation_span is not None:
+            span = float(self.animation_span)
+            if not np.isfinite(span) or span <= 0:
+                raise ValueError("animation_span must be finite and positive")
+            object.__setattr__(self, "animation_span", span)
 
     def clamp(self, value: Any) -> Any:
         if self.kind in ("int", "float", "seed") and value is not None:
@@ -185,7 +202,8 @@ class Operation:
 
     # serialization ----------------------------------------------------------
     def to_dict(self) -> dict:
-        d = {"type_id": self.type_id, "params": self.params, "enabled": self.enabled}
+        d = {"type_id": self.type_id, "params": self.params, "enabled": self.enabled,
+             "uid": self.uid}
         if self.region is not None:
             d["region"] = list(self.region)
         if self.name:
@@ -201,4 +219,5 @@ class Operation:
             enabled=bool(d.get("enabled", True)),
             region=tuple(region) if region is not None else None,
             name=d.get("name", ""),
+            uid=d.get("uid") or uuid.uuid4().hex,
         )

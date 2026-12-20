@@ -20,7 +20,8 @@ CAT = "Decoder Hacks"
     "decoder.wrong_width", "Wrong-Width Decode", OpDomain.PIXEL, CAT,
     params=(
         p_int("width_delta", "Width offset (px)", 3, -512, 512, 1),
-        p_int("offset", "Byte offset", 0, 0, 1_000_000, 1),
+        p_int("offset", "Byte offset", 0, 0, 1_000_000, 1,
+              animatable=True, animation_span=16),
         p_choice("channels", "Read as", "3 (RGB)", ("1 (gray)", "3 (RGB)", "4 (RGBA)")),
     ),
     help="Re-lay the decoded pixels at the wrong row width — the diagonal 'raw "
@@ -38,7 +39,8 @@ def _wrong_width(img, params, ctx):
 
 @register_op(
     "decoder.planar", "Planar Misread", OpDomain.PIXEL, CAT,
-    params=(p_int("shift", "Plane shift", 0, -1_000_000, 1_000_000, 1),),
+    params=(p_int("shift", "Plane shift", 0, -1_000_000, 1_000_000, 1,
+                  animatable=True, animation_span=4096),),
     help="Read interleaved RGB as three stacked planes — channels separate into "
          "vertical bands (the classic plane-misalignment glitch).",
 )

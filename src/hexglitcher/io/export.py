@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from typing import Optional
+from threading import Event
 
 import numpy as np
-from PIL import Image
+from PIL import GifImagePlugin, Image
 
 from ..engine.document import Document
 from ..engine.pipeline import RenderEngine
+from ..engine.animation import (AnimationMode, FrameSequence, FrameSequenceConfig,
+                                GenerationCancelled)
 
 try:
     import cv2  # type: ignore
@@ -71,10 +75,13 @@ def _shared_palette(frames_rgb, colors: int = 256):
     return montage.convert("P", palette=Image.Palette.ADAPTIVE, colors=colors)
 
 
-def export_animation(doc: Document, path: str, frames: int = 24, fps: int = 12,
+def export_animation(doc: Document, path: str, frames: int = 24, fps: float = 12,
                      loop: str = "forever", max_dim: Optional[int] = None,
                      sweep: Optional[dict] = None, dither: bool = True,
-                     progress=None) -> int:
+                     progress=None, cancel_event: Optional[Event] = None,
+                     mode: AnimationMode | str = AnimationMode.RANDOM,
+                     project_seed: Optional[int] = None,
+                     evolution_speed: float = 1.0) -> int:
     """Render an animated GIF from the current stack.
 
     Without `sweep`, the document **seed** is swept (random-ish variation). With a
@@ -82,154 +89,127 @@ def export_animation(doc: Document, path: str, frames: int = 24, fps: int = 12,
     interpolated start->end across the frames for smooth, intentional motion.
     `loop` is ``"forever" | "once" | "pingpong"``; `max_dim` downscales for a
     smaller file. All frames share one adaptive palette (optionally dithered) so
-    colours stay stable. `progress(i, n)` is called per frame. Returns frames written.
+    colours stay stable. Full-size intermediates are spooled to disk and GIF
+    frames are encoded sequentially. `progress(done, total)` spans rendering and
+    encoding. `cancel_event` may be set between frames to abort safely; the
+    destination is replaced only after a complete GIF is ready. Returns frames written.
     """
-    eng = RenderEngine()
     n = max(2, int(frames))
-    base_seed = doc.seed
-    rgba_frames = []
-    for i in range(n):
-        t = i / (n - 1)
-        snap = doc.snapshot()
-        if sweep:
-            _apply_sweep(snap, sweep, t)
-        else:
-            # Advance the doc seed AND every op's own seed param, so randomized
-            # ops (which use their own seed) actually vary frame to frame.
-            snap.seed = base_seed + i
-            for layer in snap.layers:
-                for op in layer.ops:
-                    if op.params.get("seed") is not None:
-                        op.params["seed"] = int(op.params["seed"]) + i
-        rgba, _ = eng.render(snap, max_dim=max_dim)
-        if rgba is not None:
-            rgba_frames.append(rgba)
-        if progress:
-            progress(i + 1, n)
-    if not rgba_frames:
-        raise RuntimeError("Nothing to export (no decodable image).")
+    if not (100 / 65535) <= float(fps) <= 50:
+        raise ValueError("GIF supports frame rates from about 0.002 to 50 FPS.")
+    seed = doc.seed if project_seed is None else int(project_seed)
+    config = FrameSequenceConfig.from_options(
+        n, seed, max_dim, sweep, mode=mode, fps=fps,
+        evolution_speed=evolution_speed)
+    sequence = FrameSequence(doc, config)
+    palette_sample_count = min(n, 64)
+    palette_indices = {
+        round(i * (n - 1) / max(1, palette_sample_count - 1))
+        for i in range(palette_sample_count)
+    }
+    destination = os.path.abspath(path)
+    parent = os.path.dirname(destination) or os.curdir
+    temp_output = None
+    try:
+        # Rendered full-size frames live on disk; RAM holds only a bounded-size
+        # thumbnail set for the shared palette and the one frame being encoded.
+        with tempfile.TemporaryDirectory(prefix="hexglitcher-gif-frames-") as spool:
+            thumbs = []
+            for index, rgba in sequence.iter_frames(cancel_event):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise GenerationCancelled("GIF export cancelled")
+                image = Image.fromarray(rgba).convert("RGB")
+                frame_path = os.path.join(spool, f"{index:06d}.png")
+                image.save(frame_path, format="PNG")
+                if index in palette_indices:
+                    thumb = image.copy()
+                    thumb.thumbnail((144, 144))
+                    thumbs.append(thumb)
+                del image, rgba
+                if progress:
+                    progress(index + 1, n + n + (n - 2 if loop == "pingpong" else 0))
 
-    rgb = [Image.fromarray(f).convert("RGB") for f in rgba_frames]
-    if loop == "pingpong" and len(rgb) > 2:
-        rgb = rgb + rgb[-2:0:-1]                     # there-and-back, no duplicated ends
-    palette = _shared_palette(rgb)
-    d = Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE
-    quant = [im.quantize(palette=palette, dither=d) for im in rgb]
+            if not thumbs:
+                raise RuntimeError("Nothing to export (no decodable image).")
+            palette = _shared_palette(thumbs)
+            del thumbs
+            palette_bytes = bytes((palette.getpalette() or [])[:768]).ljust(768, b"\0")
+            with Image.open(os.path.join(spool, "000000.png")) as first:
+                gif_size = first.size
+            count = n + (max(0, n - 2) if loop == "pingpong" else 0)
+            total_work = n + count
+            fd, temp_output = tempfile.mkstemp(prefix=".hexglitcher-", suffix=".gif.tmp", dir=parent)
+            os.close(fd)
+            duration_cs = max(2, int(round(100 / max(1, int(fps)))))
+            with open(temp_output, "wb") as out:
+                header_image = Image.new("P", gif_size)
+                header_image.putpalette(list(palette_bytes))
+                header_options = {} if loop == "once" else {"loop": 0}
+                for chunk in GifImagePlugin._get_global_header(header_image, header_options):
+                    out.write(chunk)
+                dither_mode = Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE
+                def frame_order():
+                    yield from range(n)
+                    if loop == "pingpong" and n > 2:
+                        yield from range(n - 2, 0, -1)
 
-    duration = max(20, int(1000 / max(1, fps)))
-    quant[0].save(path, save_all=True, append_images=quant[1:], duration=duration,
-                  loop=(1 if loop == "once" else 0), optimize=True, disposal=2, format="GIF")
-    return len(quant)
-
-
-_ENCODER_CACHE: dict = {}
+                for written, index in enumerate(frame_order(), 1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise GenerationCancelled("GIF export cancelled")
+                    with Image.open(os.path.join(spool, f"{index:06d}.png")) as frame:
+                        quant = frame.convert("RGB").quantize(palette=palette, dither=dither_mode)
+                        if written == 1:
+                            width, height = quant.size
+                        elif quant.size != (width, height):
+                            raise RuntimeError("Animation frames have inconsistent dimensions")
+                        GifImagePlugin._write_frame_data(
+                            out, quant, (0, 0),
+                            {"duration": duration_cs * 10, "disposal": 2},
+                        )
+                    del quant
+                    if progress:
+                        progress(n + written, total_work)
+                out.write(b";\x00")
+                out.flush()
+                os.fsync(out.fileno())
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelled("GIF export cancelled")
+            os.replace(temp_output, destination)
+            temp_output = None
+            return count
+    finally:
+        if temp_output and os.path.exists(temp_output):
+            os.remove(temp_output)
 
 
 def video_encoder() -> str:
-    """Pick a GPU encoder (NVENC) if ffmpeg exposes it, else CPU libx264."""
-    if "enc" not in _ENCODER_CACHE:
-        import subprocess
-        enc = "libx264"
-        try:
-            out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
-                                 capture_output=True, text=True, timeout=10)
-            if "h264_nvenc" in out.stdout:
-                enc = "h264_nvenc"
-        except Exception:
-            pass
-        _ENCODER_CACHE["enc"] = enc
-    return _ENCODER_CACHE["enc"]
+    """Compatibility wrapper for the runtime-probed video encoder selector."""
+    from .animation_export import video_encoder as _video_encoder
+    return _video_encoder()
 
 
-def export_video(doc: Document, path: str, fps: float = 24.0,
-                 frames=None, audio_from=None, progress=None) -> int:
-    """Glitch every frame through the stack and stream it to ffmpeg.
+def export_png_sequence(*args, **kwargs) -> int:
+    """Compatibility re-export of the shared-generator PNG sequence exporter."""
+    from .animation_export import export_png_sequence as _export
+    return _export(*args, **kwargs)
 
-    Frames are read sequentially (one capture, no per-frame seek) and each is
-    materialized as the source's current frame so the whole pipeline renders it;
-    the result is piped as raw video into ffmpeg, which encodes on the GPU
-    (h264_nvenc when available) and muxes the original audio back in.
-    ``progress(i, n)`` is called per frame. Returns frames written.
-    """
-    import subprocess
-    import tempfile
 
-    if cv2 is None:
-        raise RuntimeError("OpenCV is required for video export.")
-    cw, ch = doc.canvas_size()
-    if cw <= 0 or ch <= 0:
-        raise RuntimeError("Nothing to export.")
+def export_animation_mp4(*args, **kwargs) -> int:
+    """Compatibility re-export of the shared-generator MP4 exporter."""
+    from .animation_export import export_animation_mp4 as _export
+    return _export(*args, **kwargs)
 
-    from ..engine.layer import SourceImage
-    from ..engine.video import SourceVideo
 
-    src_vid = next((s for s in doc.sources.values() if isinstance(s, SourceVideo)), None)
-    # Render against a PRIVATE copy of the document so we never mutate the shared
-    # source (and its frame cache) while the GUI's render worker may be using it.
-    pdoc = doc.snapshot()
-    pvid = None
-    if src_vid is not None:
-        pvid = SourceVideo.from_file(src_vid.path)
-        pdoc.sources = {pvid.uid: pvid}
-        for layer in pdoc.layers:
-            layer.source_id = pvid.uid
+def available_video_codecs() -> tuple[str, ...]:
+    from .animation_export import available_video_codecs as _available
+    return _available()
 
-    n = int(frames) if frames else doc.frame_count()
-    eng = RenderEngine()
-    encoder = video_encoder()
 
-    cmd = ["ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
-           "-s", f"{cw}x{ch}", "-r", str(float(fps) or 24.0), "-i", "pipe:0"]
-    if audio_from:
-        cmd += ["-i", audio_from]
-    cmd += ["-c:v", encoder, "-pix_fmt", "yuv420p"]
-    if audio_from:
-        cmd += ["-map", "0:v:0", "-map", "1:a:0?", "-shortest"]
-    cmd += [path]
-
-    written = 0
-    try:
-        with tempfile.TemporaryFile() as errfile:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                    stdout=subprocess.DEVNULL, stderr=errfile)
-            cap = cv2.VideoCapture(pvid.path) if pvid is not None else None
-            try:
-                for i in range(n):
-                    if cap is not None:
-                        ok, frame = cap.read()
-                        if not ok:
-                            break
-                        ok_b, enc = cv2.imencode(".bmp", frame)
-                        if ok_b:
-                            pvid._frame_cache = {i: SourceImage(data=enc.tobytes(), ext=".bmp",
-                                                                name=f"{pvid.name}#{i}")}
-                    pdoc.frame = i
-                    rgba, _ = eng.render(pdoc)
-                    if rgba is None:
-                        continue
-                    bgr = cv2.cvtColor(np.ascontiguousarray(rgba[..., :3]), cv2.COLOR_RGB2BGR)
-                    if bgr.shape[:2] != (ch, cw):
-                        bgr = cv2.resize(bgr, (cw, ch))
-                    proc.stdin.write(bgr.tobytes())
-                    written += 1
-                    if progress:
-                        progress(i + 1, n)
-            finally:
-                if cap is not None:
-                    cap.release()
-                try:
-                    proc.stdin.close()
-                except Exception:
-                    pass
-                try:
-                    proc.wait(timeout=120)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-            if proc.returncode not in (0, None):
-                errfile.seek(0)
-                msg = errfile.read().decode("utf-8", "ignore")[-400:]
-                raise RuntimeError(f"ffmpeg ({encoder}) failed:\n{msg}")
-    except FileNotFoundError as exc:
-        raise RuntimeError("ffmpeg was not found on PATH — install ffmpeg to export video.") from exc
-    return written
+def export_video(doc: Document, path: str, fps: Optional[float] = None,
+                 frames: Optional[int] = None, audio_from: Optional[str] = None,
+                 progress=None, cancel_event: Optional[Event] = None,
+                 codec: Optional[str] = None, quality: int = 20) -> int:
+    """Compatibility re-export of the safe, cancellable full-video exporter."""
+    from .animation_export import export_video as _export
+    return _export(doc, path, fps, frames, audio_from, progress,
+                   cancel_event, codec, quality)

@@ -3,11 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HexGlitcher — layered realtime databender</title>
-<meta name="description" content="A layered, realtime, non-destructive glitch-art studio for images and video. Corrupt raw bytes, sort pixels, glitch video frame-by-frame — live.">
-<meta property="og:title" content="HexGlitcher">
-<meta property="og:description" content="Layered, realtime, non-destructive glitch-art for images & video.">
-<meta property="og:image" content="https://willbearfruits.github.io/hexglitcher/assets/hero.png">
+<title>HexGlitcher Evolution — experimental animation fork</title>
+<meta name="description" content="An experimental HexGlitcher fork for layered glitch art, deterministic animation preview, and per-parameter Evolution.">
+<meta property="og:title" content="HexGlitcher Evolution">
+<meta property="og:description" content="An experimental HexGlitcher fork with Static, Random, and Evolution animation modes.">
 <meta property="og:type" content="website">
 <link rel="icon" href="assets/hero.png">
 <style>
@@ -89,13 +88,13 @@
 <header>
   <div class="wrap hero">
     <div>
-      <h1 class="glitch" data-t="HexGlitcher">HexGlitcher</h1>
-      <p class="tag">Databending, made accessible.</p>
-      <p class="sub">A layered, realtime, non-destructive glitch-art studio for <b>images &amp; video</b>. Corrupt raw bytes, sort pixels, glitch video frame-by-frame — and watch it happen live.</p>
+      <h1 class="glitch" data-t="HexGlitcher Evolution">HexGlitcher Evolution</h1>
+      <p class="tag">An experimental animation fork of HexGlitcher.</p>
+      <p class="sub">Layered, non-destructive glitch art for <b>images &amp; video</b>, extended with deterministic animation preview and independent Evolution trajectories for selected effect parameters.</p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/willbearfruits/hexglitcher/releases/latest/download/HexGlitcher.flatpak">⬇ Flatpak (Linux)</a>
-        <a class="btn" href="#get">Install from source</a>
-        <a class="btn" href="https://github.com/willbearfruits/hexglitcher">★ GitHub</a>
+        <a class="btn primary" href="https://github.com/angrlkwiiwkm/hexglitcher-evolution/releases/latest">Download releases</a>
+        <a class="btn" href="https://github.com/angrlkwiiwkm/hexglitcher-evolution" title="HexGlitcher Evolution repository">GitHub repository</a>
+        <a class="btn" href="https://github.com/willbearfruits/hexglitcher">Original HexGlitcher</a>
       </div>
     </div>
     <div class="heroimg"><img src="assets/hero.png" alt="A glitched image produced by HexGlitcher"></div>
@@ -108,9 +107,11 @@
     <div class="grid">
       <div class="card"><div class="emoji">🧱</div><h3>Non-destructive layers</h3><p>Stack glitch layers over the original with blend modes &amp; opacity. Nothing is ever baked in until you export.</p></div>
       <div class="card"><div class="emoji">🎚️</div><h3>Realtime preview</h3><p>Drag a slider, see it instantly. Rendering runs off the UI thread, so it never freezes.</p></div>
-      <div class="card"><div class="emoji">🎬</div><h3>Video</h3><p>Open a clip, scrub or play it, glitch every frame through the same op-stack, and export an MP4.</p></div>
+      <div class="card"><div class="emoji">🎬</div><h3>Video sources</h3><p>Open a supported clip, process its sampled frames through the effect stack, and export an animation as MP4. Source audio is included when available.</p></div>
+      <div class="card"><div class="emoji">🎞️</div><h3>Animation Preview</h3><p>Render a reusable sequence, then play, pause, stop, and scrub frames from a disk-backed cache.</p></div>
+      <div class="card"><div class="emoji">🧬</div><h3>Evolution</h3><p>Animate selected numeric parameters per effect instance with Ping Pong, Loop, or Random Smooth trajectories.</p></div>
       <div class="card"><div class="emoji">🎨</div><h3>Looks &amp; 🎲 Surprise</h3><p>One-click curated presets, and a dice button for instant happy accidents.</p></div>
-      <div class="card"><div class="emoji">💾</div><h3>Re-editable projects</h3><p>Save your whole stack as a <span class="mono">.glitch</span> recipe; reopen and keep tweaking. Export images &amp; GIFs.</p></div>
+      <div class="card"><div class="emoji">💾</div><h3>Re-editable projects</h3><p>Save layers, effects, and Evolution rules in a <span class="mono">.glitch</span> project. Export still images, GIF, PNG sequences, or MP4.</p></div>
       <div class="card"><div class="emoji">🧩</div><h3>Two op domains</h3><p>Byte ops corrupt the raw file before decode; pixel ops transform the image after — split at one decode boundary.</p></div>
     </div>
   </div>
@@ -125,7 +126,7 @@
 
 <section>
   <div class="wrap">
-    <h2>22 operations</h2>
+    <h2>Effect library</h2>
     <div class="ops">
       <span class="chip"><b>Corruption</b> · random / sort / shift / chunk-shuffle / hex find-replace</span>
       <span class="chip"><b>Audio databend</b> · echo · tremolo · flanger · bitcrush · overdrive</span>
@@ -142,26 +143,33 @@
     <h2>Get it</h2>
     <div class="dl">
       <div class="card">
-        <h3>🐧 Linux — Flatpak</h3>
-        <p style="margin-bottom:12px">One-click, no Python setup.</p>
-        <div class="codeblk mono"><span class="c"># download HexGlitcher.flatpak from the release, then</span><br>
-flatpak install --user HexGlitcher.flatpak<br>
-flatpak run io.github.willbearfruits.HexGlitcher</div>
+        <h3>Get the source</h3>
+        <p style="margin-bottom:12px">Clone the repository to run from source. Prebuilt release assets for Windows, Linux, and macOS are on the Releases page.</p>
+        <div class="codeblk mono"><span class="c"># Get the source</span><br>
+git clone https://github.com/angrlkwiiwkm/hexglitcher-evolution.git<br>
+cd hexglitcher-evolution</div>
       </div>
       <div class="card">
-        <h3>🛠️ From source — any OS</h3>
-        <p style="margin-bottom:12px">Python 3.10+ · ffmpeg for video export.</p>
-        <div class="codeblk mono">git clone https://github.com/willbearfruits/hexglitcher<br>
-cd hexglitcher &amp;&amp; pip install -e .<br>
-hexglitcher <span class="c"># or: hexglitcher image.png</span></div>
+        <h3>Prebuilt releases</h3>
+        <p style="margin-bottom:12px">Standalone builds with embedded FFmpeg/FFprobe: Windows x86_64 (<span class="mono">HexGlitcher.exe</span>), Linux x86_64 (standalone ELF and AppImage), macOS arm64 (<span class="mono">HexGlitcher-macOS-arm64.zip</span>).</p>
+        <div class="codeblk mono"><span class="c"># Releases (binaries attached separately from source)</span><br>
+https://github.com/angrlkwiiwkm/hexglitcher-evolution/releases/latest</div>
+      </div>
+      <div class="card">
+        <h3>Windows installation</h3>
+        <p style="margin-bottom:12px">Python 3.10+ · FFmpeg and FFprobe are required for MP4 export.</p>
+        <div class="codeblk mono">py -3.12 -m venv .venv<br>
+.\.venv\Scripts\Activate.ps1<br>
+python -m pip install -e ".[dev]"<br>
+hexglitcher</div>
       </div>
     </div>
   </div>
 </section>
 
 <footer class="wrap">
-  <span>GPL-3.0 licensed · built with <a href="https://doc.qt.io/qtforpython-6/">PySide6</a></span>
-  <span><a href="https://github.com/willbearfruits/hexglitcher">github.com/willbearfruits/hexglitcher</a></span>
+  <span>Experimental fork · GPL-3.0-or-later · built with <a href="https://doc.qt.io/qtforpython-6/">PySide6</a></span>
+  <span>Based on <a href="https://github.com/willbearfruits/hexglitcher">HexGlitcher by willbearfruits</a> · <a href="https://github.com/angrlkwiiwkm/hexglitcher-evolution">angrlkwiiwkm/hexglitcher-evolution</a></span>
 </footer>
 
 </body>

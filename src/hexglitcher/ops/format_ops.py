@@ -97,7 +97,8 @@ def _iter_jpeg_segments(data: bytes):
 
 @register_op(
     "jpeg.quant_scale", "JPEG Quantize", OpDomain.BYTE, CAT,
-    params=(p_float("factor", "Quant factor", 3.0, 0.1, 16.0, 0.1),),
+    params=(p_float("factor", "Quant factor", 3.0, 0.1, 16.0, 0.1,
+                    animatable=True, animation_span=1.5),),
     help="Scale the JPEG quantization tables — coarser quant = bigger blocky, "
          "color-shifted DCT artifacts. File stays valid.",
     whole_file=True,

@@ -14,4 +14,4 @@ Nothing here mutates a loaded file; the original bytes are immutable and the
 whole document is a recipe applied on demand.
 """
 
-__version__ = "3.0.0a0"
+__version__ = "3.1.0"

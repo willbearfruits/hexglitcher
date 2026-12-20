@@ -6,12 +6,16 @@ from typing import Sequence
 from ..engine.operation import ParamSpec
 
 
-def p_int(key, label, default, lo, hi, step=1, help="") -> ParamSpec:
-    return ParamSpec(key, label, "int", default, lo, hi, step, None, help)
+def p_int(key, label, default, lo, hi, step=1, help="", *, animatable=False,
+          interpolation="nearest", constraint=None, animation_span=None) -> ParamSpec:
+    return ParamSpec(key, label, "int", default, lo, hi, step, None, help,
+                     animatable, interpolation, constraint, animation_span)
 
 
-def p_float(key, label, default, lo, hi, step=0.01, help="") -> ParamSpec:
-    return ParamSpec(key, label, "float", default, lo, hi, step, None, help)
+def p_float(key, label, default, lo, hi, step=0.01, help="", *, animatable=False,
+            interpolation="linear", constraint=None, animation_span=None) -> ParamSpec:
+    return ParamSpec(key, label, "float", default, lo, hi, step, None, help,
+                     animatable, interpolation, constraint, animation_span)
 
 
 def p_bool(key, label, default, help="") -> ParamSpec:
